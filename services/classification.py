@@ -13,7 +13,7 @@ from openai import (APITimeoutError, APIConnectionError)
 
 class ClassificationError(Exception):
     pass
-def classify_message(system_prompt, customer_message, budget):
+def classify_message(system_prompt, customer_message, budget, history):
     budget.consume()
     client = create_client()
     response = client.chat.completions.create(
@@ -23,6 +23,7 @@ def classify_message(system_prompt, customer_message, budget):
                 "role": "system",
                 "content": system_prompt
             },
+            *(history or []),
             {
                 "role": "user",
                 "content": customer_message
@@ -106,14 +107,16 @@ def repair_response(client, customer_message, raw_text, validation_error, budget
 def classify_with_validation(
     system_prompt,
     customer_message,
-    budget
+    budget,
+    history=None
 ) -> TriageResult:
 
     # First API request
     response = call_with_retry(
         system_prompt,
         customer_message,
-        budget
+        budget,
+        history=None
     )
 
     # Record first request cost
