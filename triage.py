@@ -3,7 +3,7 @@ from openai import OpenAI
 from services.classification import (classify_message, call_with_retry)
 from config.settings import (MODEL_NAME, TEMPERATURE, ALLOWED_CATEGORIES, MAX_CALLS_PER_RUN)
 from utils.call_budget import CallBudget
-from services.reply import generate_reply
+from services.reply import stream_reply
 from config.openai_client import create_client
 from utils.prompt_loader import load_prompt
 from utils.validators import (validate_response, validate_message)
@@ -64,31 +64,49 @@ try:
     # 5. Check API budget
     elif budget.remaining == 0:
         print("\nNo API calls remaining for reply.")
-    else: # 6. Generate reply
-        reply_response = generate_reply(client, customer_message, category, budget)
-
+    else:
+        print("\n--- SUGGESTED REPLY (DRAFT) ---")
         # 7. Save reply cost
-        reply_cost = log_usage("reply", reply_response.usage)
+        
+    try:
+        reply, usage, finish_reason = stream_reply(client, customer_message, category, budget)
+        print()
 
-        # 8. Validate reply response
-        if not reply_response.choices:
-            raise ValueError("No reply returned")
+        reply_cost = log_usage("reply_stream", usage)
 
-        choice = reply_response.choices[0]
-        if choice.finish_reason != "stop":
+        if finish_reason != "stop":
             raise ValueError("Reply is incomplete")
-
-        reply = (choice.message.content or "").strip()
-
         if not reply:
             raise ValueError("Reply is empty")
 
-        # 9. Display suggested reply
-        print("\n--- SUGGESTED REPLY ---")
-        print(reply)
-
         if reply_cost is not None:
-            print(f"Reply Cost: INR {reply_cost:.6f}")
+            print(f"\nReply Cost: INR {reply_cost:.6f}")
+
+        print("Reply requires human review.")
+    except Exception:
+        print("\nWARNING: Reply may be incomplete. Do not use it.")
+        raise
+
+
+        # # 8. Validate reply response
+        # if not reply_response.choices:
+        #     raise ValueError("No reply returned")
+
+        # choice = reply_response.choices[0]
+        # if choice.finish_reason != "stop":
+        #     raise ValueError("Reply is incomplete")
+
+        # reply = (choice.message.content or "").strip()
+
+        # if not reply:
+        #     raise ValueError("Reply is empty")
+
+        # # 9. Display suggested reply
+        # print("\n--- SUGGESTED REPLY ---")
+        # print(reply)
+
+        # if reply_cost is not None:
+        #     print(f"Reply Cost: INR {reply_cost:.6f}")
 
     # 10. Display API budget information
     print("\n--- API BUDGET ---")
