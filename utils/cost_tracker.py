@@ -1,4 +1,5 @@
 import csv
+from utils.json_store import locked
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,7 +45,8 @@ class CostLogger:
         entry = CostEntry(operation, model, input_tokens, output_tokens, cost)
         self.entries.append(entry)
         if self.path is not None:
-            self._append(entry)
+            with locked(self.path):
+                self._append(entry)
         return entry.cost_inr
 
     def _append(self, entry):

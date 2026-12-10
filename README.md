@@ -58,3 +58,18 @@ Routine classification uses the economy model. Complex messages and repair calls
 ### Blank-file rebuild
 
 Create an empty `classifier_rebuild.py` and rebuild the classifier without opening `services/classifier.py`. Start with a callable that returns raw text and a finish reason. Write the code to clean fences, validate against `TriageResult`, retry once on invalid output within budget, then return a validated zero-confidence result if the repair fails. Check plain JSON, fenced JSON, invalid JSON followed by valid output, two invalid outputs, and a first response that exhausted the call budget. Check the call count as well as the result for each case.
+
+## Reply Desk API
+
+Install requirements, then run the API and UI in separate terminals with the project environment activated.
+
+```powershell
+python -m uvicorn server:app --port 8000
+python -m streamlit run desk_ui.py
+```
+
+Open the UI at http://localhost:8501 and the interactive API documentation at http://localhost:8000/docs. GET /health checks service availability. POST /classify accepts a message and an optional customer_id. POST /batch accepts a messages array and returns ordered per-item results. Empty messages or batches return 400. Messages above 4,000 characters and batches above ten items return 413.
+
+Set OPENAI_API_KEY on the API service. CORS_ORIGINS accepts comma-separated browser origins. MAX_CONCURRENT_REQUESTS defaults to ten. Set REPLY_DESK_API_URL on the UI service to the API origin. For deployment, use a persistent volume for the data directory and a single API instance with this local JSON backend. The Streamlit UI displays the validated reply incrementally after the JSON response arrives.
+
+Run `python -m unittest discover -s tests` for offline HTTP checks. Run `python benchmark.py` for the cache-disabled, ten-message experiment. With a simulated 150 ms provider delay, serial classification took 1.86 seconds and concurrent classification took 0.21 seconds, an 8.73× speedup using unrounded timings. Both processed ten messages successfully. The optional `--live` flag makes paid provider requests.
