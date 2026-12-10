@@ -53,3 +53,27 @@ def log_usage(operation, usage):
             round(cost, 8)
         ])
     return cost
+
+# 3. Record and display API usage
+def record_usage(operation, response):
+
+    usage = response.usage
+
+    if usage is None:
+        print("Token usage unavailable")
+        return None
+
+    cost = log_usage(operation, usage)
+
+    print(f"\n--- {operation.upper()} USAGE ---")
+
+    print("Input Tokens:", usage.prompt_tokens)
+
+    print("Output Tokens:", usage.completion_tokens)
+
+    print("Total Tokens:", usage.total_tokens)
+
+    if cost is not None:
+        print(f"Estimated Cost: INR {cost:.6f}")
+
+    return cost
