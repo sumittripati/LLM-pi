@@ -1,112 +1,157 @@
-import os
-from openai import OpenAI
-from services.classification import (classify_message, call_with_retry)
-from config.settings import (MODEL_NAME, TEMPERATURE, ALLOWED_CATEGORIES, MAX_CALLS_PER_RUN)
-from utils.call_budget import CallBudget
-from services.reply import stream_reply
+import argparse
+import sqlite3
+import sys
+from dataclasses import dataclass
+
+from openai import OpenAIError
+
+from cache import ResponseCache, generate_cache_key
+from classifier import Classifier
 from config.openai_client import create_client
-from utils.prompt_loader import load_prompt
-from utils.validators import (validate_response, validate_message)
-from utils.cost_tracker import (calculate_cost, log_usage)
-from openai import (AuthenticationError, RateLimitError, APITimeoutError, APIConnectionError, BadRequestError, APIStatusError)
-client = create_client()
-
-user_input = input("Enter customer message: ")
-customer_message = validate_message(user_input)
-
-# New: System prompt
-system_prompt = load_prompt("v1")
-try:
-    budget = CallBudget(MAX_CALLS_PER_RUN)
-    response = call_with_retry(system_prompt, customer_message, budget)
-except AuthenticationError:
-    print("Invalid API key")
+from config.settings import BASE_DIR, MAX_CALLS_PER_RUN
+from context_manager import compact_context
+from conversation import Conversation, ConversationManager
+from model_router import select_model
+from schemas import TriageResult
+from utils.call_budget import CallBudget
+from utils.cost_tracker import CostLogger
+from utils.validators import validate_message
 
 
-result = response.choices[0].message.content
+@dataclass(frozen=True)
+class ProcessedMessage:
+    result: TriageResult
+    cached: bool
+    needs_review: bool
+    api_calls: int
 
-usage = response.usage
 
-cost = log_usage("classification", usage)
+class Triage:
+    def __init__(self, classifier, conversations, cache, logger, max_calls=MAX_CALLS_PER_RUN):
+        self.classifier = classifier
+        self.conversations = conversations
+        self.cache = cache
+        self.logger = logger
+        self.max_calls = max_calls
 
-if usage is not None:
+    def _key(self, customer_id, message, state, model):
+        return generate_cache_key(
+            customer_id, message, state.history, state.summary, model,
+            self.classifier.prompt, self.classifier.repair_prompt,
+        )
 
-    input_tokens = usage.prompt_tokens
-    output_tokens = usage.completion_tokens
-    total_tokens = usage.total_tokens
+    def process(self, customer_id, message, *, replay=True):
+        message = validate_message(message)
+        if customer_id is not None:
+            customer_id = customer_id.strip()
+            if not customer_id:
+                raise ValueError("Customer ID cannot be empty")
+        state = self.conversations.get(customer_id) if customer_id is not None else Conversation()
+        budget = CallBudget(self.max_calls)
+        state.summary, state.history = compact_context(
+            self.classifier.client_factory, state.summary, state.history, budget, self.logger,
+            use_api=False,
+        )
+        model = select_model(message, state.history, state.summary)
+        key = self._key(customer_id, message, state, model)
+        cached = self.cache.get(key) if replay else None
+        if cached is not None:
+            return ProcessedMessage(cached, True, False, 0)
 
-     # NEW: Calculate cost
-    cost = calculate_cost(input_tokens, output_tokens)
+        result, needs_review = self.classifier.classify(
+            message, state.history, state.summary, model, budget, self.logger,
+        )
+        if customer_id is not None:
+            state.history.extend([
+                {"role": "user", "content": message},
+                {"role": "assistant", "content": (
+                    "Message queued for human review." if needs_review or result.category == "spam"
+                    else result.suggested_reply
+                )},
+            ])
+            state.summary, state.history = compact_context(
+                self.classifier.client_factory, state.summary, state.history, budget, self.logger,
+            )
+            self.conversations.save(customer_id, state)
+            # Allow a retry of the latest customer message without adding a duplicate turn.
+            model = select_model(message, state.history, state.summary)
+            key = self._key(customer_id, message, state, model)
 
-    print("\n--- TOKEN USAGE ---")
-    print("Input Tokens:", input_tokens)
-    print("Output Tokens:", output_tokens)
-    print("Total Tokens:", total_tokens)
-    print(f"Estimated Cost: INR {cost:.6f}")
+        if not needs_review:
+            self.cache.set(key, result)
+        return ProcessedMessage(result, False, needs_review, budget.calls)
 
-    if cost is not None:
-        print(f"Estimated Cost: INR {cost:.6f}")
 
-else:
-    print("Token usage unavailable")
+def print_result(processed, stream):
+    result = processed.result
+    if stream and result.category != "spam":
+        print("Suggested reply", file=sys.stderr)
+        words = result.suggested_reply.split(" ")
+        for index, word in enumerate(words):
+            ending = " " if index < len(words) - 1 else "\n"
+            print(word, end=ending, file=sys.stderr, flush=True)
+    print(result.model_dump_json(indent=2))
+    if processed.needs_review:
+        print("Model output could not be validated. Route this message for human review.",
+              file=sys.stderr)
+    elif result.category == "spam":
+        print("Spam flagged. Skip the suggested reply.", file=sys.stderr)
 
-try:
-    category, reason = validate_response(result)
-    print("\nClassification Result:")
-    # print("API Attempts:", budget.calls)
-    # print("Remaining Calls:", budget.remaining)
-    print("Category:", category)
-    print("Reason:", reason)
 
-    # 4. Check spam
-    if category == "spam":
-        print("\nSpam detected. Reply skipped.")
-    # 5. Check API budget
-    elif budget.remaining == 0:
-        print("\nNo API calls remaining for reply.")
-    else:
-        print("\n--- SUGGESTED REPLY (DRAFT) ---")
-        # 7. Save reply cost
-        
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Classify customer messages as validated JSON.")
+    parser.add_argument("--customer", help="Customer ID for persisted conversation history")
+    parser.add_argument("--message", help="Process one message and exit")
+    parser.add_argument("--no-cache", action="store_true", help="Disable cache reads and writes")
+    parser.add_argument("--new-turn", action="store_true", help="Treat an identical message as a new turn")
+    parser.add_argument("--no-stream", action="store_true", help="Print only the completed JSON result")
+    args = parser.parse_args(argv)
+    interactive = args.message is None
+    customer = args.customer
+    api_client = None
+
+    def get_client():
+        nonlocal api_client
+        if api_client is None:
+            api_client = create_client()
+        return api_client
+
     try:
-        reply, usage, finish_reason = stream_reply(client, customer_message, category, budget)
-        print()
+        triage = Triage(
+            Classifier(get_client, stream=not args.no_stream),
+            ConversationManager(),
+            ResponseCache(enabled=False if args.no_cache else None),
+            CostLogger(BASE_DIR / "data" / "costs.csv"),
+        )
+        if interactive and customer is None:
+            print("Customer ID (blank for stateless mode): ", end="", file=sys.stderr, flush=True)
+            customer = input().strip() or None
+        while True:
+            try:
+                if interactive:
+                    print("Customer message (blank to exit): ", end="", file=sys.stderr, flush=True)
+                    message = input()
+                    if not message.strip():
+                        return 0
+                else:
+                    message = args.message
+                print_result(triage.process(customer, message, replay=not args.new_turn),
+                             stream=not args.no_stream)
+            except (OpenAIError, ValueError, OSError, sqlite3.Error) as error:
+                if isinstance(error, OpenAIError):
+                    print(f"OpenAI request failed ({type(error).__name__}).", file=sys.stderr)
+                else:
+                    print(f"Triage error: {error}", file=sys.stderr)
+                if not interactive:
+                    return 1
+            if not interactive:
+                return 0
+    except (EOFError, KeyboardInterrupt):
+        return 0
+    except (ValueError, OSError, sqlite3.Error) as error:
+        print(f"Triage setup error: {error}", file=sys.stderr)
+        return 1
 
-        reply_cost = log_usage("reply_stream", usage)
 
-        if finish_reason != "stop":
-            raise ValueError("Reply is incomplete")
-        if not reply:
-            raise ValueError("Reply is empty")
-
-        if reply_cost is not None:
-            print(f"\nReply Cost: INR {reply_cost:.6f}")
-
-        print("Reply requires human review.")
-    except Exception:
-        print("\nWARNING: Reply may be incomplete. Do not use it.")
-        raise
-
-    # 10. Display API budget information
-    print("\n--- API BUDGET ---")
-    print("API Attempts:", budget.calls)
-    print("Remaining Calls:", budget.remaining)
-
-
-except RateLimitError:
-    print("API rate limit or quota exceeded")
-
-except BadRequestError:
-    print("Invalid API request")
-
-except APIStatusError as error:
-    print("API Error:", error.status_code)
-
-except (ValueError, FileNotFoundError) as error:
-    print("Error:", error)
-
-except RuntimeError as error:
-    print("Runtime Error:", error)
-
-except Exception as error:
-    print("Unexpected Error:", type(error).__name__)
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -41,7 +41,8 @@ def stream_reply(
     client,
     customer_message,
     category,
-    budget
+    budget,
+    history=None
 ):
 
     system_prompt = """
