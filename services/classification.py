@@ -1,8 +1,8 @@
 """P1 service entry point for the Triage v1 classifier."""
 
-from classifier import Classifier, validate_output
+from services.classifier import Classifier, validate_output
 from config.openai_client import create_client
-from model_router import select_model
+from services.model_router import select_model
 from utils.cost_tracker import CostLogger
 
 

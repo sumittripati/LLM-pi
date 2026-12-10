@@ -2,7 +2,7 @@ import json
 
 from openai import OpenAIError
 
-from classifier import call_llm
+from services.classifier import call_llm
 from config.settings import ECONOMY_MODEL
 from utils.prompt_loader import load_prompt_file
 

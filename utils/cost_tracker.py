@@ -33,7 +33,7 @@ class CostEntry:
 
 
 class CostLogger:
-    def __init__(self, path=BASE_DIR / "costs.csv"):
+    def __init__(self, path=BASE_DIR / "data" / "costs.csv"):
         self.path = Path(path) if path is not None else None
         self.entries = []
 
