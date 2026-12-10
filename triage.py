@@ -3,6 +3,7 @@ from openai import OpenAI
 from services.classification import (classify_message, call_with_retry)
 from config.settings import (MODEL_NAME, TEMPERATURE, ALLOWED_CATEGORIES, MAX_CALLS_PER_RUN)
 from utils.call_budget import CallBudget
+from services.reply import generate_reply
 from config.openai_client import create_client
 from utils.prompt_loader import load_prompt
 from utils.validators import (validate_response, validate_message)
@@ -42,16 +43,58 @@ if usage is not None:
     print("Output Tokens:", output_tokens)
     print("Total Tokens:", total_tokens)
     print(f"Estimated Cost: INR {cost:.6f}")
+
+    if cost is not None:
+        print(f"Estimated Cost: INR {cost:.6f}")
+
 else:
     print("Token usage unavailable")
 
 try:
     category, reason = validate_response(result)
     print("\nClassification Result:")
-    print("API Attempts:", budget.calls)
-    print("Remaining Calls:", budget.remaining)
+    # print("API Attempts:", budget.calls)
+    # print("Remaining Calls:", budget.remaining)
     print("Category:", category)
     print("Reason:", reason)
+
+    # 4. Check spam
+    if category == "spam":
+        print("\nSpam detected. Reply skipped.")
+    # 5. Check API budget
+    elif budget.remaining == 0:
+        print("\nNo API calls remaining for reply.")
+    else: # 6. Generate reply
+        reply_response = generate_reply(client, customer_message, category, budget)
+
+        # 7. Save reply cost
+        reply_cost = log_usage("reply", reply_response.usage)
+
+        # 8. Validate reply response
+        if not reply_response.choices:
+            raise ValueError("No reply returned")
+
+        choice = reply_response.choices[0]
+        if choice.finish_reason != "stop":
+            raise ValueError("Reply is incomplete")
+
+        reply = (choice.message.content or "").strip()
+
+        if not reply:
+            raise ValueError("Reply is empty")
+
+        # 9. Display suggested reply
+        print("\n--- SUGGESTED REPLY ---")
+        print(reply)
+
+        if reply_cost is not None:
+            print(f"Reply Cost: INR {reply_cost:.6f}")
+
+    # 10. Display API budget information
+    print("\n--- API BUDGET ---")
+    print("API Attempts:", budget.calls)
+    print("Remaining Calls:", budget.remaining)
+
 
 except RateLimitError:
     print("API rate limit or quota exceeded")
