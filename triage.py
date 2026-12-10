@@ -5,46 +5,41 @@ from config.settings import (MODEL_NAME, TEMPERATURE, ALLOWED_CATEGORIES)
 from config.openai_client import create_client
 from utils.prompt_loader import load_prompt
 from utils.validators import (validate_response, validate_message)
-
-def validate_response(result):
-
-    if not result:
-        raise ValueError("Empty AI response")
-
-    lines = result.strip().splitlines()
-
-    if len(lines) != 2:
-        raise ValueError("Expected exactly two lines")
-
-    if not lines[0].startswith("Category:"):
-        raise ValueError("Category field is missing")
-
-    if not lines[1].startswith("Reason:"):
-        raise ValueError("Reason field is missing")
-
-    category = lines[0].split(":", 1)[1].strip()
-
-    reason = lines[1].split(":", 1)[1].strip()
-
-    if category not in ALLOWED_CATEGORIES:
-        raise ValueError("Invalid category")
-
-    if not reason:
-        raise ValueError("Reason cannot be empty")
-
-    return category, reason
+from utils.cost_tracker import (calculate_cost, log_usage)
 
 client = create_client()
 
-customer_message = input("Enter customer message: ")
-customer_message = validate_message(customer_message)
+user_input = input("Enter customer message: ")
+customer_message = validate_message(user_input)
 
 # New: System prompt
 system_prompt = load_prompt("v1")
 
-response = classify_message(customer_message, system_prompt)
+response = classify_message(system_prompt, customer_message)
 
 result = response.choices[0].message.content
+
+usage = response.usage
+
+cost = log_usage("classification", usage)
+
+if usage is not None:
+
+    input_tokens = usage.prompt_tokens
+    output_tokens = usage.completion_tokens
+    total_tokens = usage.total_tokens
+
+     # NEW: Calculate cost
+    cost = calculate_cost(input_tokens, output_tokens)
+
+    print("\n--- TOKEN USAGE ---")
+    print("Input Tokens:", input_tokens)
+    print("Output Tokens:", output_tokens)
+    print("Total Tokens:", total_tokens)
+    print(f"Estimated Cost: INR {cost:.6f}")
+else:
+    print("Token usage unavailable")
+
 try:
     category, reason = validate_response(result)
     print("\nClassification Result:")
