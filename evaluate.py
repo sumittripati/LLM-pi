@@ -112,8 +112,8 @@ def evaluation_directory():
 
 def run(messages, root, factory, *, cache_enabled, live):
     logger = CostLogger(root / "costs.csv")
-    cache = ResponseCache(root / "cache.sqlite3", enabled=cache_enabled)
-    conversations = ConversationManager(root / "conversations.sqlite3")
+    cache = ResponseCache(root / "cache.json", enabled=cache_enabled)
+    conversations = ConversationManager(root / "conversations.json")
     triage = Triage(Classifier(factory, stream=True), conversations, cache, logger, max_calls=2)
     failures = []
     results = []

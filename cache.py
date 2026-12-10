@@ -7,9 +7,10 @@ from contextlib import closing
 from pathlib import Path
 
 from config.settings import BASE_DIR, MAX_COMPLETION_TOKENS, STRONG_MODEL, TEMPERATURE
+from utils.json_store import locked, read_object, write_object
 from schemas import TriageResult
 
-DEFAULT_CACHE_PATH = BASE_DIR / "data" / "cache.sqlite3"
+DEFAULT_CACHE_PATH = BASE_DIR / "data" / "cache.json"
 
 
 def generate_cache_key(customer_id, message, history, summary, model_name, prompt_text, repair_prompt):
@@ -34,46 +35,63 @@ class ResponseCache:
             raise ValueError("Cache TTL and size must be positive")
         self.hits = self.misses = self.bypasses = 0
         if self.enabled:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with closing(sqlite3.connect(self.path)) as db, db:
-                db.execute("""
-                    CREATE TABLE IF NOT EXISTS responses (
-                        key TEXT PRIMARY KEY, created REAL NOT NULL, result TEXT NOT NULL
-                    )
-                """)
+            with locked(self.path):
+                if not self.path.exists():
+                    entries = {}
+                    old = self.path.with_suffix(".sqlite3")
+                    if old.exists():
+                        with closing(sqlite3.connect(old)) as db:
+                            for key, created, raw in db.execute("SELECT key, created, result FROM responses"):
+                                entries[key] = dict(created_at=created, result=json.loads(raw))
+                    write_object(self.path, entries)
+
+    def _entries(self):
+        try:
+            return read_object(self.path)
+        except ValueError:
+            return {}
 
     def get(self, key):
         if not self.enabled:
             self.bypasses += 1
             return None
-        with closing(sqlite3.connect(self.path)) as db:
-            row = db.execute(
-                "SELECT result FROM responses WHERE key = ? AND created > ?",
-                (key, time.time() - self.ttl),
-            ).fetchone()
-        if row:
-            try:
-                result = TriageResult.model_validate_json(row[0])
-            except ValueError:
-                pass
-            else:
+        entry = self._entries().get(key)
+        try:
+            if entry and entry["created_at"] > time.time() - self.ttl:
+                result = TriageResult.model_validate(entry["result"])
                 self.hits += 1
                 return result
+        except (KeyError, ValueError, TypeError):
+            pass
         self.misses += 1
         return None
 
-    def set(self, key, result):
+    def set(self, key, result, customer_id=None):
         if not self.enabled:
             return
         now = time.time()
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("DELETE FROM responses WHERE created <= ?", (now - self.ttl,))
-            db.execute(
-                "INSERT OR REPLACE INTO responses (key, created, result) VALUES (?, ?, ?)",
-                (key, now, result.model_dump_json()),
-            )
-            db.execute("""
-                DELETE FROM responses WHERE key IN (
-                    SELECT key FROM responses ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET ?
-                )
-            """, (self.max_entries,))
+        with locked(self.path):
+            entries = {k: v for k, v in self._entries().items()
+                       if isinstance(v, dict) and isinstance(v.get("created_at"), (float, int))
+                       and v["created_at"] > now - self.ttl}
+            entries[key] = dict(customer_id=customer_id, created_at=now, result=result.model_dump())
+            newest = sorted(entries, key=lambda k: entries[k]["created_at"], reverse=True)
+            write_object(self.path, {k: entries[k] for k in newest[:self.max_entries]})
+
+    def clear_customer(self, customer_id):
+        if self.enabled:
+            with locked(self.path):
+                write_object(self.path, {k: v for k, v in self._entries().items()
+                                         if v.get("customer_id") != customer_id})
+
+    def clear(self):
+        if self.enabled:
+            with locked(self.path):
+                write_object(self.path, {})
+        self.hits = self.misses = self.bypasses = 0
+
+    def stats(self):
+        total = self.hits + self.misses
+        return dict(hits=self.hits, misses=self.misses, bypasses=self.bypasses,
+                    total_lookups=total, hit_rate=round(100 * self.hits / total, 2) if total else 0,
+                    entries=len(self._entries()) if self.enabled else 0)

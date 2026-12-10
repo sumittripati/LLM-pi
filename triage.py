@@ -78,7 +78,7 @@ class Triage:
             key = self._key(customer_id, message, state, model)
 
         if not needs_review:
-            self.cache.set(key, result)
+            self.cache.set(key, result, customer_id)
         return ProcessedMessage(result, False, needs_review, budget.calls)
 
 

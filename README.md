@@ -30,7 +30,7 @@ By default, the CLI receives the structured completion as API chunks, validates 
 | `utils/cost_tracker.py` | Token usage and price estimates by model and operation |
 | `evaluate.py`, `failures.md` | Two-pass experiment and failure behavior |
 
-Runtime SQLite files and the new CSV live in `data/`. The CLI reads legacy `data/conversations.json` histories and saves each customer in SQLite on their next successful turn. The original P1 `costs.csv` remains available at the repository root.
+The CLI auto-generates `data/conversations.json` and, when caching is enabled, `data/cache.json`. Existing SQLite history and cached results migrate on startup. Usage is recorded in `data/costs.csv`. The original P1 `costs.csv` remains available at the repository root.
 
 A cached stateless message or an immediate replay of a customer's latest message takes zero API calls. The key includes customer, context, model, prompts, and schema. Entries expire after one day by default. The latest customer replay does not add a duplicate turn. Use `--new-turn` when the customer intentionally sends the same text again.
 
