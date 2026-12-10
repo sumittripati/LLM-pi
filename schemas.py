@@ -41,7 +41,8 @@ class TriageResult(BaseModel):
 
     suggested_reply: str = Field(
         min_length=1,
-        max_length=1000
+        max_length=1000,
+        pattern=r"\S",
     )
 
     confidence: float = Field(

@@ -1,173 +1,77 @@
-
 import json
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass, field
 from pathlib import Path
-BASE_DIR = Path(__file__).resolve().parent
-DEFAULT_PATH = (BASE_DIR / "data" / "conversations.json")
+
+from config.settings import BASE_DIR
+
+DEFAULT_PATH = BASE_DIR / "data" / "conversations.sqlite3"
+LEGACY_PATH = BASE_DIR / "data" / "conversations.json"
+
+
+@dataclass
+class Conversation:
+    summary: str = ""
+    history: list[dict[str, str]] = field(default_factory=list)
+    revision: int = 0
+
 
 class ConversationManager:
-
-    def __init__(self, file_path=None):
-
-        self.file_path = (
-            Path(file_path)
-            if file_path is not None
-            else DEFAULT_PATH
-        )
-
-        self.file_path.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        self.conversations = self.load()
-
-
-    def load(self) -> dict:
-
-        if not self.file_path.exists():
-            return {}
-
-        with self.file_path.open(
-            "r",
-            encoding="utf-8"
-        ) as file:
-
-            data = json.load(file)
-
-        if not isinstance(data, dict):
-            raise ValueError(
-                "Invalid conversation storage"
-            )
-
-        for customer_id, history in data.items():
-
-            if not isinstance(history, list):
-                raise ValueError(
-                    "Invalid customer history"
+    def __init__(self, file_path=DEFAULT_PATH, *, legacy_path=None):
+        self.path = Path(file_path)
+        self.legacy_path = LEGACY_PATH if self.path == DEFAULT_PATH else legacy_path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS conversations (
+                    customer_id TEXT PRIMARY KEY, summary TEXT NOT NULL,
+                    history TEXT NOT NULL, revision INTEGER NOT NULL
                 )
+            """)
 
-            if len(history) % 2 != 0:
-                raise ValueError(
-                    "Incomplete conversation turn"
-                )
-
+    def get(self, customer_id):
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute(
+                "SELECT summary, history, revision FROM conversations WHERE customer_id = ?",
+                (customer_id,),
+            ).fetchone()
+        if row:
+            summary, history, revision = row
+            return Conversation(summary, json.loads(history), revision)
+        if self.legacy_path and self.legacy_path.exists():
+            data = json.loads(self.legacy_path.read_text(encoding="utf-8"))
+            history = data.get(customer_id, [])
+            if not isinstance(history, list) or len(history) % 2:
+                raise ValueError("Invalid legacy conversation history")
             for index, message in enumerate(history):
+                role = "assistant" if index % 2 else "user"
+                if (not isinstance(message, dict) or message.get("role") != role
+                        or not isinstance(message.get("content"), str)):
+                    raise ValueError("Invalid legacy conversation message")
+            return Conversation(history=history)
+        return Conversation()
 
-                expected_role = (
-                    "user"
-                    if index % 2 == 0
-                    else "assistant"
-                )
+    def save(self, customer_id, conversation):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            updated = db.execute("""
+                INSERT INTO conversations (customer_id, summary, history, revision)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(customer_id) DO UPDATE SET
+                    summary = excluded.summary, history = excluded.history,
+                    revision = excluded.revision
+                WHERE conversations.revision = excluded.revision - 1
+            """, (customer_id, conversation.summary,
+                  json.dumps(conversation.history, ensure_ascii=False), conversation.revision + 1))
+            if updated.rowcount != 1:
+                raise ValueError("This conversation changed in another process. Retry the message.")
 
-                if (
-                    not isinstance(message, dict)
-                    or message.get("role") != expected_role
-                    or not isinstance(
-                        message.get("content"), str
-                    )
-                ):
-                    raise ValueError(
-                        "Invalid conversation message"
-                    )
+    def get_history(self, customer_id):
+        return self.get(customer_id).history
 
-        return data
+    def count_turns(self, customer_id):
+        return len(self.get_history(customer_id)) // 2
 
-
-    def save(self) -> None:
-
-        temporary_path = self.file_path.with_suffix(
-            ".tmp"
-        )
-
-        with temporary_path.open(
-            "w",
-            encoding="utf-8"
-        ) as file:
-
-            json.dump(
-                self.conversations,
-                file,
-                indent=2,
-                ensure_ascii=False
-            )
-
-        temporary_path.replace(self.file_path)
-
-
-    def get_history(
-        self,
-        customer_id: str
-    ) -> list:
-
-        history = self.conversations.get(
-            customer_id,
-            []
-        )
-
-        return [
-            message.copy()
-            for message in history
-        ]
-
-
-    def add_turn(
-        self,
-        customer_id: str,
-        user_message: str,
-        assistant_response: str
-    ) -> None:
-
-        if not customer_id.strip():
-            raise ValueError(
-                "Customer ID cannot be empty"
-            )
-
-        if not user_message.strip():
-            raise ValueError(
-                "User message cannot be empty"
-            )
-
-        if not assistant_response.strip():
-            raise ValueError(
-                "Assistant response cannot be empty"
-            )
-
-        if customer_id not in self.conversations:
-
-            self.conversations[customer_id] = []
-
-        self.conversations[customer_id].extend([
-            {
-                "role": "user",
-                "content": user_message
-            },
-            {
-                "role": "assistant",
-                "content": assistant_response
-            }
-        ])
-
-        self.save()
-
-
-    def clear_history(
-        self,
-        customer_id: str
-    ) -> None:
-
-        self.conversations.pop(
-            customer_id,
-            None
-        )
-
-        self.save()
-
-
-    def count_turns(
-        self,
-        customer_id: str
-    ) -> int:
-
-        history = self.get_history(customer_id)
-
-        return len(history) // 2
+    def clear_history(self, customer_id):
+        previous = self.get(customer_id)
+        self.save(customer_id, Conversation(revision=previous.revision))
