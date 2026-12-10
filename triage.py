@@ -87,27 +87,6 @@ try:
         print("\nWARNING: Reply may be incomplete. Do not use it.")
         raise
 
-
-        # # 8. Validate reply response
-        # if not reply_response.choices:
-        #     raise ValueError("No reply returned")
-
-        # choice = reply_response.choices[0]
-        # if choice.finish_reason != "stop":
-        #     raise ValueError("Reply is incomplete")
-
-        # reply = (choice.message.content or "").strip()
-
-        # if not reply:
-        #     raise ValueError("Reply is empty")
-
-        # # 9. Display suggested reply
-        # print("\n--- SUGGESTED REPLY ---")
-        # print(reply)
-
-        # if reply_cost is not None:
-        #     print(f"Reply Cost: INR {reply_cost:.6f}")
-
     # 10. Display API budget information
     print("\n--- API BUDGET ---")
     print("API Attempts:", budget.calls)
