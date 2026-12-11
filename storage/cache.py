@@ -8,7 +8,7 @@ from pathlib import Path
 
 from config.settings import BASE_DIR, MAX_COMPLETION_TOKENS, STRONG_MODEL, TEMPERATURE
 from utils.json_store import locked, read_object, write_object
-from schemas import TriageResult
+from models.schemas import TriageResult
 
 DEFAULT_CACHE_PATH = BASE_DIR / "data" / "cache.json"
 

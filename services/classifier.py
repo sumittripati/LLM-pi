@@ -3,8 +3,8 @@ import json
 from openai import APIConnectionError, OpenAIError
 
 from config.settings import MAX_COMPLETION_TOKENS, STRONG_MODEL, TEMPERATURE
-from json_utils import parse_json
-from schemas import TriageResult
+from utils.json_utils import parse_json
+from models.schemas import TriageResult
 from utils.prompt_loader import load_prompt_file
 
 

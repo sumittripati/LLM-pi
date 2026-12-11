@@ -1,8 +1,12 @@
 import json
 import os
+from threading import Lock
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+
+
+_local_write_lock = Lock()
 
 
 def read_object(path):
@@ -17,7 +21,7 @@ def read_object(path):
 @contextmanager
 def locked(path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_suffix(".lock").open("a+b") as handle:
+    with _local_write_lock, path.with_suffix(".lock").open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
             handle.seek(0)
