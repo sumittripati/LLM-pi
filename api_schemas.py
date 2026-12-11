@@ -15,7 +15,7 @@ class ClassifyRequest(BaseModel):
 
     message: str = Field(
         description="Customer support message",
-        examples=["Mera order 4471 kaha hai?"]
+        examples=["Where is my order 4471?"]
     )
 
 

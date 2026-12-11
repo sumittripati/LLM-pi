@@ -36,9 +36,9 @@ from services.async_classification import (
 
 logger = logging.getLogger(__name__)
 
-MAX_MESSAGE_LENGTH = 4000
+MAX_MESSAGE_LENGTH = int(os.getenv("MAX_MESSAGE_LENGTH", "4000"))
 
-MAX_BATCH_SIZE = 10
+MAX_BATCH_SIZE = int(os.getenv("MAX_BATCH_SIZE", "10"))
 
 
 @asynccontextmanager
@@ -61,6 +61,8 @@ async def lifespan(app: FastAPI):
         concurrency_limit
     )
 
+    app.state.rate_limiter = RateLimiter(int(os.getenv("RATE_LIMIT_REQUESTS", "20")),
+                                         int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60")))
     app.state.client = None
 
     if os.getenv("OPENAI_API_KEY"):
@@ -87,29 +89,25 @@ app = FastAPI(
 
 
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from middleware.request_guard import RequestGuardMiddleware
+from services.streaming import stream_classification
+from utils.rate_limiter import RateLimiter
+from utils.api_errors import http_error_handler, validation_error_handler, unexpected_error_handler
+
+app.add_exception_handler(StarletteHTTPException, http_error_handler)
+app.add_exception_handler(RequestValidationError, validation_error_handler)
+app.add_exception_handler(Exception, unexpected_error_handler)
+app.add_middleware(RequestGuardMiddleware, max_body_bytes=int(os.getenv("MAX_BODY_BYTES", "262144")))
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[origin.strip() for origin in os.getenv("CORS_ORIGINS", "").split(",") if origin.strip()],
+    allow_origins=[origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", os.getenv("CORS_ORIGINS", "")).split(",") if origin.strip()],
+    expose_headers=["X-Request-ID", "X-Process-Time", "Retry-After"],
     allow_methods=["POST", "GET"], allow_headers=["Content-Type"],
 )
-
-
-@app.middleware("http")
-async def limit_request_body(request: Request, call_next):
-    from starlette.responses import JSONResponse
-
-    if request.method == "POST":
-        body = bytearray()
-        async for chunk in request.stream():
-            if len(body) + len(chunk) > 512_000:
-                return JSONResponse({"detail": "Request body too large"}, status_code=413)
-            body.extend(chunk)
-        if not body.strip():
-            return JSONResponse({"detail": "Request body is empty"}, status_code=400)
-        # Starlette replays the cached body to FastAPI's JSON parser.
-        request._body = bytes(body)
-    return await call_next(request)
 
 
 def validate_message(message: str) -> str:
@@ -125,7 +123,7 @@ def validate_message(message: str) -> str:
 
         raise HTTPException(
             status_code=413,
-            detail="Message exceeds 4000 characters"
+            detail=f"Message exceeds {MAX_MESSAGE_LENGTH} characters"
         )
 
     return message.strip()
@@ -261,7 +259,7 @@ async def batch(
 
         raise HTTPException(
             status_code=413,
-            detail="Maximum 10 messages allowed"
+            detail=f"Maximum {MAX_BATCH_SIZE} messages allowed"
         )
 
     messages = [
@@ -276,3 +274,13 @@ async def batch(
         messages=messages,
         semaphore=request.app.state.semaphore
     )
+
+@app.post("/classify/stream", response_class=StreamingResponse)
+async def classify_stream(payload: ClassifyRequest, request: Request):
+    message = validate_message(payload.message)
+    if payload.customer_id is not None and not payload.customer_id.strip():
+        raise HTTPException(400, "Customer ID cannot be blank")
+    events = stream_classification(get_client(request), message, request.app.state.semaphore,
+                                   customer_id=payload.customer_id)
+    return StreamingResponse(events, media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
