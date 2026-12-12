@@ -61,21 +61,22 @@ Create an empty `classifier_rebuild.py` and rebuild the classifier without openi
 
 ## Reply Desk API
 
-Install requirements, then run the API and UI in separate terminals with the project environment activated.
+Install the Python requirements and start FastAPI from `p1`.
 
 ```powershell
-python -m uvicorn server:app --port 8000
-python -m streamlit run desk_ui.py
+.\venv\Scripts\python.exe -m uvicorn api:app --port 8000
 ```
 
-Open the UI at http://localhost:8501 and the interactive API documentation at http://localhost:8000/docs. GET /health checks service availability. POST /classify accepts a message and an optional customer_id. POST /batch accepts a messages array and returns ordered per-item results. Empty messages or batches return 400. Messages above 4,000 characters and batches above ten items return 413.
+Run `pnpm dev` from the sibling `frontend` directory to start Next.js on http://localhost:3000. Use http://127.0.0.1:8000 as the local API origin. Interactive API documentation is available at http://localhost:8000/docs.
 
-Set OPENAI_API_KEY on the API service. CORS_ORIGINS accepts comma-separated browser origins. MAX_CONCURRENT_REQUESTS defaults to ten. Set REPLY_DESK_API_URL on the UI service to the API origin. For deployment, use a persistent volume for the data directory and a single API instance with this local JSON backend. The Streamlit UI displays the validated reply incrementally after the JSON response arrives.
+`GET /health` checks service availability. `POST /classify` accepts a message and an optional `customer_id`. `POST /batch` accepts a `messages` array and returns ordered per-item results. Empty messages or batches return 400. Messages above 4,000 characters and batches above ten items return 413.
+
+Set `OPENAI_API_KEY` in the backend environment. For direct browser calls, set `ALLOWED_ORIGINS` in `p1/.env` to the comma-separated origins of your frontend. The example file includes the two local Next.js origins. For deployment, use a persistent volume for the data directory and a single API instance with this local JSON backend.
 
 Run `python -m unittest discover -s tests` for offline HTTP checks. Run `python benchmark.py` for the cache-disabled, ten-message experiment. With a simulated 150 ms provider delay, serial classification took 1.86 seconds and concurrent classification took 0.21 seconds, an 8.73× speedup using unrounded timings. Both processed ten messages successfully. The optional `--live` flag makes paid provider requests.
 
 ### Request guard and reply streaming
 
-Run `python -m uvicorn api:app` and `python -m streamlit run app.py` in separate terminals. The streaming UI uses API_BASE_URL, defaulting to http://127.0.0.1:8000. POST /classify/stream accepts the classify request and emits newline-delimited JSON events: classification, delta, then done or error. Stateless cache misses can incur a second model call to draft the streamed reply. Conversation requests reuse the reply saved in history.
+`POST /classify/stream` accepts the same request body as `POST /classify`. The response is newline-delimited JSON with a `classification` event, zero or more `delta` events, and a final `done` or `error` event. Stateless cache misses can incur a second model call to draft the streamed reply. Conversation requests reuse the reply saved in history.
 
 MAX_MESSAGE_LENGTH, MAX_BATCH_SIZE and MAX_BODY_BYTES default to 4000 characters, 10 messages and 262144 bytes. RATE_LIMIT_REQUESTS and RATE_LIMIT_WINDOW_SECONDS default to 20 POST requests per client IP per 60 seconds, shared across the three paid routes within each server process. A 429 includes Retry-After. ALLOWED_ORIGINS lists the permitted browser origins, and MAX_CONCURRENT_REQUESTS sets the shared model concurrency limit. Errors include a request ID also returned in X-Request-ID.

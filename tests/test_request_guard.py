@@ -14,7 +14,7 @@ class GuardAndStream(unittest.TestCase):
     def test_limits_and_headers(self):
         with TestClient(app) as http:
             app.state.rate_limiter = RateLimiter(2, 60)
-            origin = {"Origin": "http://localhost:8501"}
+            origin = {"Origin": "http://localhost:3000"}
             response = http.post("/classify", content=b"x" * 262145, headers=origin)
             self.assertEqual(response.status_code, 413)
             self.assertEqual(response.headers["access-control-allow-origin"], origin["Origin"])
